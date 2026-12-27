@@ -16,12 +16,17 @@ public class SlidingWindowAlgorithm implements RateLimitAlgorithm {
         this.logs = new KeyStore<>(clock);
     }
 
+    /** Number of keys currently held in memory. */
+    public int trackedKeys() {
+        return logs.size();
+    }
+
     @Override
     public boolean isAllowed(String key, int maxReq, int windowSec) {
         long window = KeyStore.windowNanos(maxReq, windowSec);
         if (maxReq == 0) return false;
 
-        return logs.update(key, (previous, now) -> {
+        return logs.update(key, window, (previous, now) -> {
             Deque<Long> timestamps = previous != null ? previous : new ArrayDeque<>();
             while (!timestamps.isEmpty() && (now - timestamps.peekFirst() > window)) {
                 timestamps.pollFirst();

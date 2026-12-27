@@ -17,6 +17,11 @@ public class TokenBucketAlgorithm implements RateLimitAlgorithm{
         this.fullAt = new KeyStore<>(clock);
     }
 
+    /** Number of keys currently held in memory. */
+    public int trackedKeys() {
+        return fullAt.size();
+    }
+
     @Override
     public boolean isAllowed(String key, int maxReq, int windowSec) {
         long window = KeyStore.windowNanos(maxReq, windowSec);
@@ -24,7 +29,7 @@ public class TokenBucketAlgorithm implements RateLimitAlgorithm{
         long perToken = Math.max(1, window / maxReq);
         long capacity = perToken * maxReq;
 
-        return fullAt.update(key, (previous, now) -> {
+        return fullAt.update(key, window, (previous, now) -> {
             // Compare by difference: nanoTime values may be negative or wrap.
             long base = previous != null && previous - now > 0 ? previous : now;
             long next = base + perToken;
