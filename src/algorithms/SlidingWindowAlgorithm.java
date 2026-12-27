@@ -1,31 +1,37 @@
 package algorithms;
 
-import api.RemoteResourceAPI;
-
+import java.util.ArrayDeque;
 import java.util.Deque;
-import java.util.HashMap;
-import java.util.LinkedList;
-import java.util.Map;
+import java.util.function.LongSupplier;
 
+/** At most maxReq requests in any span of windowSec, tracked as a log of timestamps per key. */
 public class SlidingWindowAlgorithm implements RateLimitAlgorithm {
-    private final Map<String , Deque<Long>> store = new HashMap<>();
+    // A key's deque is only touched inside KeyStore.update, which is atomic per key.
+    private final KeyStore<Deque<Long>> logs;
+
+    public SlidingWindowAlgorithm() { this(System::nanoTime); }
+
+    /** @param clock monotonic time in nanoseconds */
+    public SlidingWindowAlgorithm(LongSupplier clock) {
+        this.logs = new KeyStore<>(clock);
+    }
 
     @Override
     public boolean isAllowed(String key, int maxReq, int windowSec) {
-        long now = System.currentTimeMillis();
-        long windowMillis = windowSec * 1000L;
+        long window = KeyStore.windowNanos(maxReq, windowSec);
+        if (maxReq == 0) return false;
 
-        store.putIfAbsent(key, new LinkedList<>());
-        Deque<Long> timestamps = store.get(key);
+        return logs.update(key, (previous, now) -> {
+            Deque<Long> timestamps = previous != null ? previous : new ArrayDeque<>();
+            while (!timestamps.isEmpty() && (now - timestamps.peekFirst() > window)) {
+                timestamps.pollFirst();
+            }
 
-        while (!timestamps.isEmpty() && (now - timestamps.peekFirst() > windowMillis)) {
-            timestamps.pollFirst();
-        }
-
-        if (timestamps.size() < maxReq) {
-            timestamps.addLast(now);
-            return true;
-        }
-        return false;
+            boolean allowed = timestamps.size() < maxReq;
+            if (allowed) {
+                timestamps.addLast(now);
+            }
+            return new KeyStore.Step<>(timestamps, allowed);
+        });
     }
 }

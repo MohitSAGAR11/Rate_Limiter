@@ -1,4 +1,5 @@
 import algorithms.RateLimitAlgorithm;
+import algorithms.SlidingWindowAlgorithm;
 import algorithms.TokenBucketAlgorithm;
 
 import java.util.ArrayList;
@@ -22,6 +23,9 @@ public class RateLimiterTest {
         test("token bucket never exceeds its capacity", RateLimiterTest::bucketIsCapped);
         test("token bucket allows exactly the limit across threads",
                 () -> exactLimit(new TokenBucketAlgorithm(() -> 0L)));
+        test("sliding window frees requests as they expire", RateLimiterTest::windowExpires);
+        test("sliding window allows exactly the limit across threads",
+                () -> exactLimit(new SlidingWindowAlgorithm(() -> 0L)));
 
         System.out.println(passed + " passed, " + failed + " failed");
         System.exit(failed == 0 ? 0 : 1);
@@ -48,6 +52,20 @@ public class RateLimiterTest {
         now.addAndGet(3600 * SECOND);
         check(allowed(bucket, "a", 3, 1, 10) == 3, "refill must stop at capacity");
         check(!bucket.isAllowed("b", 0, 1), "a limit of 0 allows nothing");
+    }
+
+    private static void windowExpires() {
+        AtomicLong now = new AtomicLong();
+        RateLimitAlgorithm window = new SlidingWindowAlgorithm(now::get);
+        check(window.isAllowed("a", 2, 10), "first");
+        now.set(4 * SECOND);
+        check(window.isAllowed("a", 2, 10), "second");
+        check(!window.isAllowed("a", 2, 10), "third is over the limit");
+        now.set(10 * SECOND);
+        check(!window.isAllowed("a", 2, 10), "a request still counts at exactly the window");
+        now.addAndGet(1);
+        check(allowed(window, "a", 2, 10, 5) == 1, "only the first request has expired");
+        check(!window.isAllowed("b", 0, 1), "a limit of 0 allows nothing");
     }
 
     // 16 threads over 50 keys at a frozen instant: each key must get exactly the limit.
