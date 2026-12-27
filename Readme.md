@@ -13,6 +13,7 @@
 - [Core Design Patterns](#core-design-patterns)
 - [How It Works](#how-it-works)
 - [Algorithms](#algorithms)
+- [Build and Test](#build-and-test)
 - [Extensibility](#extensibility)
 
 ---
@@ -60,36 +61,30 @@ This project is a **Low-Level Design (LLD)** implementation of a production-grad
 ## File Structure
 
 ```
-rate-limiter/
+.
 ├── src/
-│   └── main/
-│       └── java/
-│           └── com/ratelimiter/
-│               │
-│               ├── api/
-│               │   ├── RemoteResourceAPI.java          # Interface: the resource contract
-│               │   ├── ActualRemoteResource.java       # The real service implementation
-│               │   └── RateLimitedResourceProxy.java   # 🛡️ The Gatekeeper (Proxy)
-│               │
-│               ├── model/
-│               │   ├── Request.java                    # Incoming request data
-│               │   └── Response.java                   # Outgoing response data
-│               │
-│               ├── engine/
-│               │   ├── RateLimiterEngine.java          # Rule orchestrator
-│               │   └── RateLimitRule.java              # Config for a specific limit
-│               │
-│               ├── extractor/
-│               │   ├── KeyExtractor.java               # Interface: identify users/IPs
-│               │   ├── IpExtractor.java                # Identifies by IP address
-│               │   └── UserIdExtractor.java            # Identifies by User ID
-│               │
-│               └── algorithm/
-│                   ├── RateLimitAlgorithm.java         # Strategy interface
-│                   ├── SlidingWindowAlgorithm.java     # Precision-based windowing
-│                   └── TokenBucketAlgorithm.java       # Burst-handling algorithm
-│
-└── Main.java                                           # 🚀 Demonstration entry point
+│   ├── Main.java                           # 🚀 Demonstration entry point
+│   ├── api/
+│   │   ├── RemoteResourceAPI.java          # Interface: the resource contract
+│   │   ├── ActualRemoteResource.java       # The real service implementation
+│   │   └── RateLimitedResourceProxy.java   # 🛡️ The Gatekeeper (Proxy)
+│   ├── model/
+│   │   ├── Request.java                    # Incoming request data
+│   │   └── Response.java                   # Outgoing response data
+│   ├── engine/
+│   │   ├── RateLimiterEngine.java          # Rule orchestrator
+│   │   └── RateLimitRule.java              # Config for a specific limit
+│   ├── extractor/
+│   │   ├── KeyExtractor.java               # Interface: identify users/IPs
+│   │   ├── IpExtractor.java                # Identifies by IP address
+│   │   └── UserIdExtractor.java            # Identifies by User ID
+│   └── algorithms/
+│       ├── RateLimitAlgorithm.java         # Strategy interface
+│       ├── KeyStore.java                   # Per-key state, idle key removal
+│       ├── SlidingWindowAlgorithm.java     # Precision-based windowing
+│       └── TokenBucketAlgorithm.java       # Burst-handling algorithm
+└── test/
+    └── RateLimiterTest.java
 ```
 
 ---
@@ -156,12 +151,12 @@ classDiagram
     }
 
     class SlidingWindowAlgorithm {
-        -store: Map~String, Queue~Long~~
+        -logs: KeyStore~Deque~Long~~
         +isAllowed(key: String, maxReq: int, windowSec: int) boolean
     }
 
     class TokenBucketAlgorithm {
-        -store: Map~String, Integer~
+        -fullAt: KeyStore~Long~
         +isAllowed(key: String, maxReq: int, windowSec: int) boolean
     }
 
@@ -240,11 +235,30 @@ Maintains a queue of timestamps for each key. On every request, expired timestam
 - **Best for:** APIs requiring strict, uniform rate enforcement
 
 ### 🪣 Token Bucket
-Each key gets a bucket of tokens that refill over time. Every request consumes one token; if the bucket is empty, the request is rejected.
+Each key gets a bucket of `maxReq` tokens that refills continuously at `maxReq / windowSec`, never above `maxReq`. Every request consumes one token; if the bucket is empty, the request is rejected.
 
 - **Pros:** Naturally handles bursts
-- **Cons:** Slightly less precise at window boundaries
+- **Cons:** Looser than a sliding window: a full burst plus the refill can admit up to about twice `maxReq` within one window
 - **Best for:** APIs that should tolerate short traffic spikes
+
+### Concurrency and memory
+Both algorithms are safe to call from many threads and lock per key, not globally. A key that has not been requested for longer than its window is removed by a sweep that runs during a later request, at most once per window. Give each rule its own algorithm instance if two rules could produce the same key. State is in memory, so each process enforces its own limits.
+
+---
+
+## Build and Test
+
+Plain Java 21, no build tool. From the repository root:
+
+```bash
+javac -d out/test -sourcepath src test/*.java
+java -cp out/test RateLimiterTest
+
+javac -d out/main -sourcepath src src/Main.java
+java -cp out/main Main
+```
+
+Tests pass a fake clock to the algorithm constructors, so they never sleep.
 
 ---
 
@@ -256,7 +270,7 @@ The system is designed for plug-and-play extension at every layer:
 // Add a new key extractor (e.g., by API key)
 public class ApiKeyExtractor implements KeyExtractor {
     public String extractKey(Request req) {
-        return "APIKEY:" + req.getApiKey();
+        return "APIKEY:" + req.getApiKey(); // add getApiKey() to Request first
     }
 }
 
@@ -276,7 +290,7 @@ RateLimitRule rule = new RateLimitRule(
 );
 ```
 
-No existing class needs to be modified. Just implement the interface and inject.
+No existing limiter class needs to be modified. Just implement the interface and inject.
 
 ---
 
